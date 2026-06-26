@@ -62,9 +62,8 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(
-        path: '/catch/:breed',
+        path: '/catch',
         builder: (context, state) => CatchMinigameScreen(
-          breed: state.pathParameters['breed']!,
           photoPath: state.extra as String,
         ),
       ),

@@ -9,7 +9,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/cat_figurine.dart';
 import '../../../shared/widgets/rarity_badge.dart';
 import '../../../shared/widgets/stat_chip.dart';
-import 'collection_screen.dart';
+import '../providers/collection_provider.dart';
 
 class FigurineDetailScreen extends ConsumerWidget {
   final String figurineId;
@@ -19,10 +19,16 @@ class FigurineDetailScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final collection = ref.watch(collectionProvider);
-    final figurine = collection.firstWhere(
-      (f) => f.id == figurineId,
-      orElse: () => collection.first,
+    final figurine = collection.cast<CatFigurine?>().firstWhere(
+      (f) => f?.id == figurineId,
+      orElse: () => null,
     );
+    if (figurine == null) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        body: const Center(child: Icon(Icons.pets, color: AppColors.textMuted, size: 60)),
+      );
+    }
     final rarityColor = AppColors.rarityColor(figurine.rarity);
 
     return Scaffold(

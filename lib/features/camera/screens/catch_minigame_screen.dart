@@ -1,18 +1,23 @@
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/services/cat_stat_generator.dart';
 import '../../../shared/models/cat_figurine.dart';
+import '../ml/breed_classifier.dart';
 
 class CatchMinigameScreen extends StatefulWidget {
-  final String breed;
   final String photoPath;
 
   const CatchMinigameScreen({
     super.key,
-    required this.breed,
     required this.photoPath,
   });
 
@@ -24,48 +29,86 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
     with TickerProviderStateMixin {
   late AnimationController _canController;
   late AnimationController _catController;
-  late Animation<Offset> _canAnimation;
   late Animation<double> _catShakeAnimation;
 
   bool _isThrown = false;
   bool _isCaught = false;
   bool _showResult = false;
   String? _assignedRarity;
-  Offset _canPosition = const Offset(0.5, 0.85);
   Offset _dragOffset = Offset.zero;
   bool _isDragging = false;
+
+  // ML results
+  String _detectedBreed = 'Mixed / Street Cat';
+  double _breedConfidence = 0.5;
+  bool _classifying = true;
+
+  final _classifier = BreedClassifier();
+  Position? _position;
 
   @override
   void initState() {
     super.initState();
-    _canController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 600),
-    );
-    _catController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-    );
+    _canController = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
+    _catController = AnimationController(vsync: this, duration: const Duration(milliseconds: 300));
     _catShakeAnimation = Tween<double>(begin: -8, end: 8).animate(
       CurvedAnimation(parent: _catController, curve: Curves.elasticIn),
     );
+    _classifyAndLocate();
   }
 
   @override
   void dispose() {
     _canController.dispose();
     _catController.dispose();
+    _classifier.dispose();
     super.dispose();
   }
 
-  void _throwCan(Offset targetFraction) {
-    if (_isThrown) return;
+  Future<void> _classifyAndLocate() async {
+    // Run classifier + geolocation in parallel
+    await Future.wait([
+      _runClassifier(),
+      _getLocation(),
+    ]);
+    if (mounted) setState(() => _classifying = false);
+  }
+
+  Future<void> _runClassifier() async {
+    try {
+      await _classifier.load();
+      final bytes = await File(widget.photoPath).readAsBytes();
+      final result = await _classifier.classify(bytes);
+      _detectedBreed = result.breed;
+      _breedConfidence = result.confidence;
+    } catch (_) {
+      // keep defaults
+    }
+  }
+
+  Future<void> _getLocation() async {
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        await Geolocator.requestPermission();
+      }
+      _position = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.medium,
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // location optional
+    }
+  }
+
+  void _throwCan() {
+    if (_isThrown || _classifying) return;
     setState(() => _isThrown = true);
 
-    // Simulate throw → hit → rarity assignment
     Future.delayed(const Duration(milliseconds: 700), () {
+      if (!mounted) return;
       _catController.repeat(reverse: true);
       Future.delayed(const Duration(milliseconds: 1200), () {
+        if (!mounted) return;
         _catController.stop();
         final rarity = _rollRarity();
         setState(() {
@@ -73,7 +116,7 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
           _assignedRarity = rarity;
         });
         Future.delayed(const Duration(milliseconds: 600), () {
-          setState(() => _showResult = true);
+          if (mounted) setState(() => _showResult = true);
         });
       });
     });
@@ -88,6 +131,29 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
     return 'common';
   }
 
+  Future<void> _saveFigurine() async {
+    final rarity = _assignedRarity ?? 'common';
+    final stats = CatStatGenerator.generate(_detectedBreed, rarity);
+    final figurine = CatFigurine(
+      id: const Uuid().v4(),
+      breed: stats.breed,
+      rarity: rarity,
+      element: stats.element,
+      catClass: stats.catClass,
+      hp: stats.hp,
+      atk: stats.atk,
+      def: stats.def,
+      spd: stats.spd,
+      photoPath: widget.photoPath,
+      lat: _position?.latitude ?? 0.0,
+      lng: _position?.longitude ?? 0.0,
+      caughtAt: DateTime.now(),
+    );
+
+    final box = Hive.box<CatFigurine>('figurines');
+    await box.add(figurine);
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
@@ -96,15 +162,15 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
       backgroundColor: AppColors.background,
       body: Stack(
         children: [
-          // Background photo (blurred)
+          // Background photo
           Positioned.fill(
             child: ColorFiltered(
               colorFilter: ColorFilter.mode(
                 AppColors.background.withOpacity(0.7),
                 BlendMode.darken,
               ),
-              child: Image.network(
-                widget.photoPath,
+              child: Image.file(
+                File(widget.photoPath),
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(color: AppColors.surface),
               ),
@@ -118,13 +184,15 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
             width: size.width * 0.6,
             height: size.height * 0.45,
             child: _CatTarget(
-              breed: widget.breed,
+              breed: _detectedBreed,
+              confidence: _breedConfidence,
               isCaught: _isCaught,
+              isClassifying: _classifying,
               shakeAnimation: _catShakeAnimation,
             ),
           ),
 
-          // Aim indicator
+          // Instructions
           if (!_isThrown && !_isCaught)
             Positioned(
               top: size.height * 0.12,
@@ -132,51 +200,49 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
               right: 0,
               child: Center(
                 child: Text(
-                  'DRAG & RELEASE TO THROW',
+                  _classifying ? 'IDENTIFYING BREED...' : 'DRAG & RELEASE TO THROW',
                   style: GoogleFonts.shareTechMono(
                     fontSize: 11,
-                    color: AppColors.textMuted,
+                    color: _classifying ? AppColors.scanner : AppColors.textMuted,
                     letterSpacing: 2,
                   ),
-                ).animate(onPlay: (c) => c.repeat(reverse: true)).fadeOut(
-                      duration: 1000.ms,
-                    ),
+                ).animate(onPlay: (c) => c.repeat(reverse: true)).fadeOut(duration: 1000.ms),
               ),
             ),
 
-          // Can (draggable)
+          // Draggable can
           if (!_isThrown)
             Positioned(
               left: _isDragging
-                  ? _canPosition.dx * size.width - 30 + _dragOffset.dx
+                  ? size.width * 0.5 - 30 + _dragOffset.dx
                   : size.width * 0.5 - 30,
               top: _isDragging
-                  ? _canPosition.dy * size.height - 30 + _dragOffset.dy
+                  ? size.height * 0.8 - 30 + _dragOffset.dy
                   : size.height * 0.8 - 30,
               child: GestureDetector(
                 onPanStart: (_) => setState(() => _isDragging = true),
-                onPanUpdate: (details) {
-                  setState(() => _dragOffset += details.delta);
-                },
-                onPanEnd: (details) {
+                onPanUpdate: (d) => setState(() => _dragOffset += d.delta),
+                onPanEnd: (_) {
                   setState(() => _isDragging = false);
-                  _throwCan(const Offset(0.5, 0.35));
+                  _throwCan();
                 },
-                child: _CanWidget(),
+                child: _CanWidget(classifying: _classifying),
               ),
             ),
 
-          // Can throw animation
-          if (_isThrown && !_isCaught)
-            _ThrowAnimation(size: size),
+          // Throw animation
+          if (_isThrown && !_isCaught) _ThrowAnimation(size: size),
 
           // Result overlay
           if (_showResult && _assignedRarity != null)
             _ResultOverlay(
               rarity: _assignedRarity!,
-              breed: widget.breed,
+              breed: _detectedBreed,
               photoPath: widget.photoPath,
-              onConfirm: () => context.go('/collection'),
+              onConfirm: () async {
+                await _saveFigurine();
+                if (context.mounted) context.go('/collection');
+              },
             ),
         ],
       ),
@@ -186,12 +252,16 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
 
 class _CatTarget extends StatelessWidget {
   final String breed;
+  final double confidence;
   final bool isCaught;
+  final bool isClassifying;
   final Animation<double> shakeAnimation;
 
   const _CatTarget({
     required this.breed,
+    required this.confidence,
     required this.isCaught,
+    required this.isClassifying,
     required this.shakeAnimation,
   });
 
@@ -212,25 +282,43 @@ class _CatTarget extends StatelessWidget {
               ),
             ),
             child: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    isCaught ? Icons.pets : Icons.question_mark,
-                    color: isCaught ? AppColors.success : AppColors.scanner,
-                    size: 64,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    isCaught ? breed.toUpperCase() : '???',
-                    style: GoogleFonts.bebasNeue(
-                      fontSize: 28,
-                      color: isCaught ? AppColors.textPrimary : AppColors.scanner,
-                      letterSpacing: 2,
+              child: isClassifying
+                  ? Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const CircularProgressIndicator(color: AppColors.scanner, strokeWidth: 2),
+                        const SizedBox(height: 12),
+                        Text('SCANNING...', style: GoogleFonts.shareTechMono(
+                          fontSize: 12, color: AppColors.scanner, letterSpacing: 2,
+                        )),
+                      ],
+                    )
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          isCaught ? Icons.pets : Icons.question_mark,
+                          color: isCaught ? AppColors.success : AppColors.scanner,
+                          size: 64,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          isCaught ? breed.toUpperCase() : '???',
+                          style: GoogleFonts.bebasNeue(
+                            fontSize: 24,
+                            color: isCaught ? AppColors.textPrimary : AppColors.scanner,
+                            letterSpacing: 2,
+                          ),
+                        ),
+                        if (!isCaught)
+                          Text(
+                            '${(confidence * 100).toStringAsFixed(0)}% MATCH',
+                            style: GoogleFonts.shareTechMono(
+                              fontSize: 10, color: AppColors.textMuted,
+                            ),
+                          ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
             ),
           ),
         );
@@ -240,6 +328,9 @@ class _CatTarget extends StatelessWidget {
 }
 
 class _CanWidget extends StatelessWidget {
+  final bool classifying;
+  const _CanWidget({required this.classifying});
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -247,14 +338,16 @@ class _CanWidget extends StatelessWidget {
       height: 60,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [AppColors.primary, Color(0xFFFF4500)],
+          colors: classifying
+              ? [AppColors.textMuted, AppColors.divider]
+              : [AppColors.primary, const Color(0xFFFF4500)],
         ),
         boxShadow: [
           BoxShadow(
-            color: AppColors.primary.withOpacity(0.6),
+            color: (classifying ? AppColors.textMuted : AppColors.primary).withOpacity(0.6),
             blurRadius: 20,
             spreadRadius: 3,
           ),
@@ -281,22 +374,14 @@ class _ThrowAnimation extends StatelessWidget {
           shape: BoxShape.circle,
           color: AppColors.primary.withOpacity(0.8),
           boxShadow: [
-            BoxShadow(
-              color: AppColors.primary.withOpacity(0.5),
-              blurRadius: 30,
-              spreadRadius: 10,
-            ),
+            BoxShadow(color: AppColors.primary.withOpacity(0.5), blurRadius: 30, spreadRadius: 10),
           ],
         ),
         child: const Icon(Icons.lunch_dining, color: Colors.white, size: 30),
       )
           .animate()
           .slideY(begin: 1.5, end: 0, duration: 600.ms, curve: Curves.easeOut)
-          .scale(
-            begin: const Offset(1.2, 1.2),
-            end: const Offset(0.8, 0.8),
-            duration: 600.ms,
-          ),
+          .scale(begin: const Offset(1.2, 1.2), end: const Offset(0.8, 0.8), duration: 600.ms),
     );
   }
 }
@@ -305,7 +390,7 @@ class _ResultOverlay extends StatelessWidget {
   final String rarity;
   final String breed;
   final String photoPath;
-  final VoidCallback onConfirm;
+  final Future<void> Function() onConfirm;
 
   const _ResultOverlay({
     required this.rarity,
@@ -326,11 +411,7 @@ class _ResultOverlay extends StatelessWidget {
           children: [
             Text(
               'CAUGHT!',
-              style: GoogleFonts.bebasNeue(
-                fontSize: 72,
-                color: rarityColor,
-                letterSpacing: 6,
-              ),
+              style: GoogleFonts.bebasNeue(fontSize: 72, color: rarityColor, letterSpacing: 6),
             )
                 .animate()
                 .scale(begin: const Offset(0.5, 0.5), duration: 500.ms, curve: Curves.elasticOut)
@@ -347,17 +428,13 @@ class _ResultOverlay extends StatelessWidget {
               ),
               child: Text(
                 rarity.toUpperCase(),
-                style: GoogleFonts.bebasNeue(
-                  fontSize: 24,
-                  color: rarityColor,
-                  letterSpacing: 4,
-                ),
+                style: GoogleFonts.bebasNeue(fontSize: 24, color: rarityColor, letterSpacing: 4),
               ),
             ).animate(delay: 300.ms).fadeIn(duration: 400.ms),
 
             const SizedBox(height: 32),
 
-            // Figurine preview
+            // Photo preview card
             Container(
               width: 180,
               height: 180,
@@ -366,66 +443,98 @@ class _ResultOverlay extends StatelessWidget {
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: rarityColor, width: 2),
                 boxShadow: [
-                  BoxShadow(
-                    color: rarityColor.withOpacity(0.4),
-                    blurRadius: 40,
-                    spreadRadius: 10,
-                  ),
+                  BoxShadow(color: rarityColor.withOpacity(0.4), blurRadius: 40, spreadRadius: 10),
                 ],
               ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.pets, color: AppColors.primary, size: 64),
-                  const SizedBox(height: 12),
-                  Text(
-                    breed.toUpperCase(),
-                    style: GoogleFonts.bebasNeue(
-                      fontSize: 20,
-                      color: AppColors.textPrimary,
-                      letterSpacing: 2,
-                    ),
-                  ),
-                ],
-              ),
-            ).animate(delay: 200.ms).scale(
-                  begin: const Offset(0.8, 0.8),
-                  duration: 600.ms,
-                  curve: Curves.elasticOut,
-                ),
-
-            const SizedBox(height: 40),
-
-            GestureDetector(
-              onTap: onConfirm,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 16),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [rarityColor, rarityColor.withOpacity(0.7)],
-                  ),
-                  borderRadius: BorderRadius.circular(30),
-                  boxShadow: [
-                    BoxShadow(
-                      color: rarityColor.withOpacity(0.4),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(22),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.file(File(photoPath), fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) =>
+                            const Icon(Icons.pets, color: AppColors.primary, size: 64)),
+                    // Breed label overlay
+                    Positioned(
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [Colors.black.withOpacity(0.85), Colors.transparent],
+                          ),
+                        ),
+                        child: Text(
+                          breed.toUpperCase(),
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.bebasNeue(
+                            fontSize: 16, color: AppColors.textPrimary, letterSpacing: 1.5,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
-                child: Text(
-                  'ADD TO COLLECTION',
-                  style: GoogleFonts.bebasNeue(
-                    fontSize: 20,
-                    color: Colors.white,
-                    letterSpacing: 3,
-                  ),
-                ),
               ),
-            ).animate(delay: 600.ms).slideY(begin: 0.3, duration: 400.ms).fadeIn(duration: 400.ms),
+            ).animate(delay: 200.ms).scale(
+                  begin: const Offset(0.8, 0.8), duration: 600.ms, curve: Curves.elasticOut),
+
+            const SizedBox(height: 40),
+
+            _ConfirmButton(rarityColor: rarityColor, onConfirm: onConfirm),
           ],
         ),
       ),
     );
+  }
+}
+
+class _ConfirmButton extends StatefulWidget {
+  final Color rarityColor;
+  final Future<void> Function() onConfirm;
+  const _ConfirmButton({required this.rarityColor, required this.onConfirm});
+
+  @override
+  State<_ConfirmButton> createState() => _ConfirmButtonState();
+}
+
+class _ConfirmButtonState extends State<_ConfirmButton> {
+  bool _saving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: _saving
+          ? null
+          : () async {
+              setState(() => _saving = true);
+              await widget.onConfirm();
+            },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 16),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [widget.rarityColor, widget.rarityColor.withOpacity(0.7)],
+          ),
+          borderRadius: BorderRadius.circular(30),
+          boxShadow: [
+            BoxShadow(color: widget.rarityColor.withOpacity(0.4), blurRadius: 20, offset: const Offset(0, 8)),
+          ],
+        ),
+        child: _saving
+            ? const SizedBox(
+                width: 20, height: 20,
+                child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+              )
+            : Text(
+                'ADD TO COLLECTION',
+                style: GoogleFonts.bebasNeue(fontSize: 20, color: Colors.white, letterSpacing: 3),
+              ),
+      ),
+    ).animate(delay: 600.ms).slideY(begin: 0.3, duration: 400.ms).fadeIn(duration: 400.ms);
   }
 }

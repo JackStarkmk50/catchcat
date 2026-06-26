@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/cat_figurine.dart';
-import '../../collection/screens/collection_screen.dart';
+import '../../collection/providers/collection_provider.dart';
 import '../../../shared/widgets/rarity_badge.dart';
 
 class BattlePreviewScreen extends ConsumerWidget {

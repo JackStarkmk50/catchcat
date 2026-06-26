@@ -22,6 +22,7 @@ class _CameraScreenState extends State<CameraScreen>
   double _confidence = 0;
   bool _isCapturing = false;
   Timer? _detectionTimer;
+  bool _flashOn = false;
 
   @override
   void initState() {
@@ -75,7 +76,7 @@ class _CameraScreenState extends State<CameraScreen>
     try {
       final image = await _controller!.takePicture();
       if (mounted) {
-        context.push('/catch/Bengal', extra: image.path);
+        context.push('/catch', extra: image.path);
       }
     } finally {
       if (mounted) setState(() => _isCapturing = false);
@@ -129,6 +130,12 @@ class _CameraScreenState extends State<CameraScreen>
               child: _TopHUD(
                 isDetected: _isCatDetected,
                 confidence: _confidence,
+                flashOn: _flashOn,
+                onFlashToggle: () async {
+                  final next = _flashOn ? FlashMode.off : FlashMode.torch;
+                  await _controller?.setFlashMode(next);
+                  setState(() => _flashOn = !_flashOn);
+                },
               ),
             ),
           ),
@@ -337,8 +344,15 @@ class _CornerPainter extends CustomPainter {
 class _TopHUD extends StatelessWidget {
   final bool isDetected;
   final double confidence;
+  final bool flashOn;
+  final VoidCallback onFlashToggle;
 
-  const _TopHUD({required this.isDetected, required this.confidence});
+  const _TopHUD({
+    required this.isDetected,
+    required this.confidence,
+    required this.flashOn,
+    required this.onFlashToggle,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -384,15 +398,25 @@ class _TopHUD extends StatelessWidget {
               ],
             ),
           ),
-          // Flash toggle (placeholder)
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.6),
-              borderRadius: BorderRadius.circular(20),
+          // Flash toggle
+          GestureDetector(
+            onTap: onFlashToggle,
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: Colors.black.withOpacity(0.6),
+                borderRadius: BorderRadius.circular(20),
+                border: flashOn
+                    ? Border.all(color: AppColors.scanner, width: 1.5)
+                    : null,
+              ),
+              child: Icon(
+                flashOn ? Icons.flash_on : Icons.flash_off,
+                color: flashOn ? AppColors.scanner : AppColors.textMuted,
+                size: 20,
+              ),
             ),
-            child: const Icon(Icons.flash_off, color: AppColors.textMuted, size: 20),
           ),
         ],
       ),
