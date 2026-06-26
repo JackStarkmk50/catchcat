@@ -41,14 +41,16 @@ def export(model_path: str, quantize: bool = True):
     model = tf.keras.models.load_model(model_path)
 
     converter = tf.lite.TFLiteConverter.from_keras_model(model)
+    converter.target_spec.supported_ops = [
+        tf.lite.OpsSet.TFLITE_BUILTINS,
+        tf.lite.OpsSet.SELECT_TF_OPS,
+    ]
+    converter._experimental_lower_tensor_list_ops = False
 
     if quantize:
         print('Applying int8 quantization...')
         converter.optimizations = [tf.lite.Optimize.DEFAULT]
         converter.representative_dataset = representative_dataset
-        converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
-        converter.inference_input_type  = tf.uint8
-        converter.inference_output_type = tf.uint8
         suffix = 'int8'
     else:
         suffix = 'float32'

@@ -104,11 +104,13 @@ def build_model(num_classes: int, freeze_base: bool = True) -> tf.keras.Model:
 
 
 def unfreeze_top_layers(model: tf.keras.Model, n_layers: int = 30):
-    base = model.layers[2]  # EfficientNetV2B0 layer
-    base.trainable = True
-    for layer in base.layers[:-n_layers]:
+    # Head = GAP, BN, Dropout, Dense(256), Dropout, Dense(out) — 6 layers
+    base_layers = model.layers[:-6]
+    for layer in base_layers:
         layer.trainable = False
-    print(f'  Unfrozen top {n_layers} layers of base')
+    for layer in base_layers[-n_layers:]:
+        layer.trainable = True
+    print(f'  Unfrozen top {n_layers} of {len(base_layers)} base layers')
 
 
 # ── Callbacks ────────────────────────────────────────────────────────────────
@@ -149,8 +151,8 @@ def train(resume_from: str = None):
     tf.keras.mixed_precision.set_global_policy('mixed_float16')
 
     train_ds, val_ds, class_names, num_classes = get_datasets()
-    train_ds = prepare(train_ds, augment_data=True)
-    val_ds   = prepare(val_ds, augment_data=False)
+    train_ds = prepare(train_ds, augment_data=True, cache=False)
+    val_ds   = prepare(val_ds, augment_data=False, cache=False)
 
     # ── Stage 1: Frozen base, train head ────────────────────────────────────
     print('\n=== Stage 1: Training head (base frozen) ===')
@@ -195,8 +197,8 @@ def train(resume_from: str = None):
 
     # ── Stage 3: Full fine-tune with cosine decay ────────────────────────────
     print('\n=== Stage 3: Full fine-tune ===')
-    base = model.layers[2]
-    base.trainable = True
+    for layer in model.layers:
+        layer.trainable = True
 
     lr_schedule = optimizers.schedules.CosineDecay(
         initial_learning_rate=1e-5,
