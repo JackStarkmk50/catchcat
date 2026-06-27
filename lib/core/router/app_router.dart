@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../features/splash/splash_screen.dart';
 import '../../features/auth/screens/auth_screen.dart';
 import '../../features/home/screens/home_screen.dart';
+import '../../features/camera/ml/cat_detector.dart';
 import '../../features/camera/screens/camera_screen.dart';
 import '../../features/camera/screens/catch_minigame_screen.dart';
 import '../../features/collection/screens/collection_screen.dart';
@@ -63,9 +64,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/catch',
-        builder: (context, state) => CatchMinigameScreen(
-          photoPath: state.extra as String,
-        ),
+        builder: (context, state) {
+          final args = state.extra as CatchArgs;
+          return CatchMinigameScreen(
+            photoPath: args.photoPath,
+            detection: args.detection,
+          );
+        },
       ),
     ],
   );

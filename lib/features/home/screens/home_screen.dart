@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/rarity_badge.dart';
+import '../../camera/providers/camera_providers.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -36,6 +37,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     super.initState();
     _loadLocation();
     _loadNearbySpawns();
+    // Pre-load all ML models in background so catch screen is instant
+    ref.read(mlLoadedProvider);
   }
 
   Future<void> _loadLocation() async {

@@ -16,13 +16,11 @@ class BreedClassifier {
   static const int _inputSize = 224;
 
   Future<void> load() async {
+    if (_interpreter != null) return; // idempotent
     try {
       final labelsJson = await rootBundle.loadString('assets/models/breed_labels.json');
       _labels = List<String>.from(jsonDecode(labelsJson));
-
-      _interpreter = await Interpreter.fromAsset(
-        'assets/models/breed_classifier.tflite',
-      );
+      _interpreter = await Interpreter.fromAsset('assets/models/breed_classifier.tflite');
     } catch (_) {
       _interpreter = null;
     }
@@ -63,20 +61,28 @@ class BreedClassifier {
 
       _interpreter!.run(input, output);
 
-      final probs = (output as List)[0] as List<double>;
+      final probs = output[0] as List;
       int topIdx = 0;
-      double topConf = probs[0];
+      double topConf = (probs[0] as num).toDouble();
       for (int i = 1; i < probs.length; i++) {
-        if (probs[i] > topConf) {
-          topConf = probs[i];
+        final v = (probs[i] as num).toDouble();
+        if (v > topConf) {
+          topConf = v;
           topIdx = i;
         }
       }
 
-      final breed = topIdx < _labels.length
-          ? _labels[topIdx].replaceAll('_', ' ')
-          : 'Mixed / Street Cat';
+      // Garbage phantom classes from dataset scan — treat as unknown
+      const _phantom = {'data', 'images'};
+      final rawLabel = topIdx < _labels.length ? _labels[topIdx] : '';
+      final isGarbage = _phantom.contains(rawLabel);
 
+      // Low confidence → don't commit to a wrong breed
+      if (topConf < 0.35 || isGarbage) {
+        return BreedResult(breed: 'Mixed / Street Cat', confidence: topConf);
+      }
+
+      final breed = rawLabel.replaceAll('_', ' ');
       return BreedResult(breed: breed, confidence: topConf);
     } catch (_) {
       return const BreedResult(breed: 'Mixed / Street Cat', confidence: 0.5);

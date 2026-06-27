@@ -1,31 +1,37 @@
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/services/cat_stat_generator.dart';
 import '../../../shared/models/cat_figurine.dart';
 import '../ml/breed_classifier.dart';
+import '../ml/cat_detector.dart';
+import '../ml/cat_segmenter.dart';
+import '../providers/camera_providers.dart';
 
-class CatchMinigameScreen extends StatefulWidget {
+class CatchMinigameScreen extends ConsumerStatefulWidget {
   final String photoPath;
+  final DetectionResult? detection;
 
   const CatchMinigameScreen({
     super.key,
     required this.photoPath,
+    this.detection,
   });
 
   @override
-  State<CatchMinigameScreen> createState() => _CatchMinigameScreenState();
+  ConsumerState<CatchMinigameScreen> createState() => _CatchMinigameScreenState();
 }
 
-class _CatchMinigameScreenState extends State<CatchMinigameScreen>
+class _CatchMinigameScreenState extends ConsumerState<CatchMinigameScreen>
     with TickerProviderStateMixin {
   late AnimationController _canController;
   late AnimationController _catController;
@@ -43,12 +49,18 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
   double _breedConfidence = 0.5;
   bool _classifying = true;
 
-  final _classifier = BreedClassifier();
+  late final BreedClassifier _classifier;
+  late final CatSegmenter _segmenter;
+  final String _figurineId = const Uuid().v4();
+  String? _maskPath;
   Position? _position;
 
   @override
   void initState() {
     super.initState();
+    // Reuse models pre-loaded by mlLoadedProvider at app start
+    _classifier = ref.read(breedClassifierProvider);
+    _segmenter  = ref.read(catSegmenterProvider);
     _canController = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
     _catController = AnimationController(vsync: this, duration: const Duration(milliseconds: 300));
     _catShakeAnimation = Tween<double>(begin: -8, end: 8).animate(
@@ -61,21 +73,22 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
   void dispose() {
     _canController.dispose();
     _catController.dispose();
-    _classifier.dispose();
+    // Riverpod manages model lifecycle — do NOT dispose here
     super.dispose();
   }
 
   Future<void> _classifyAndLocate() async {
-    // Run classifier + geolocation in parallel
-    await Future.wait([
-      _runClassifier(),
-      _getLocation(),
-    ]);
+    // Classification first — unblocks throw as soon as breed is ready (~1s)
+    await _runClassifier();
     if (mounted) setState(() => _classifying = false);
+    // GPS + segmentation in background — don't gate the throw on them
+    _getLocation();
+    _runSegmentation();
   }
 
   Future<void> _runClassifier() async {
     try {
+      // load() is idempotent — no-op if already loaded by mlLoadedProvider
       await _classifier.load();
       final bytes = await File(widget.photoPath).readAsBytes();
       final result = await _classifier.classify(bytes);
@@ -83,6 +96,19 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
       _breedConfidence = result.confidence;
     } catch (_) {
       // keep defaults
+    }
+  }
+
+  Future<void> _runSegmentation() async {
+    try {
+      await _segmenter.load();
+      final bytes = await File(widget.photoPath).readAsBytes();
+      final dir = await getApplicationDocumentsDirectory();
+      final savePath = '${dir.path}/masks/$_figurineId.png';
+      _maskPath = await _segmenter.segmentAndSave(bytes, savePath,
+          hint: widget.detection?.boundingBox);
+    } catch (_) {
+      // segmentation optional
     }
   }
 
@@ -135,7 +161,7 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
     final rarity = _assignedRarity ?? 'common';
     final stats = CatStatGenerator.generate(_detectedBreed, rarity);
     final figurine = CatFigurine(
-      id: const Uuid().v4(),
+      id: _figurineId,
       breed: stats.breed,
       rarity: rarity,
       element: stats.element,
@@ -145,6 +171,7 @@ class _CatchMinigameScreenState extends State<CatchMinigameScreen>
       def: stats.def,
       spd: stats.spd,
       photoPath: widget.photoPath,
+      maskPath: _maskPath,
       lat: _position?.latitude ?? 0.0,
       lng: _position?.longitude ?? 0.0,
       caughtAt: DateTime.now(),
