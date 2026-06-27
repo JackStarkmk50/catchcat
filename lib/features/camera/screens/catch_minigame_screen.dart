@@ -54,6 +54,7 @@ class _CatchMinigameScreenState extends ConsumerState<CatchMinigameScreen>
   final String _figurineId = const Uuid().v4();
   String? _maskPath;
   Position? _position;
+  Future<void>? _segmentationFuture;
 
   @override
   void initState() {
@@ -83,7 +84,7 @@ class _CatchMinigameScreenState extends ConsumerState<CatchMinigameScreen>
     if (mounted) setState(() => _classifying = false);
     // GPS + segmentation in background — don't gate the throw on them
     _getLocation();
-    _runSegmentation();
+    _segmentationFuture = _runSegmentation();
   }
 
   Future<void> _runClassifier() async {
@@ -158,6 +159,11 @@ class _CatchMinigameScreenState extends ConsumerState<CatchMinigameScreen>
   }
 
   Future<void> _saveFigurine() async {
+    // Wait up to 8s for FastSAM to finish before saving — avoids null maskPath
+    if (_maskPath == null && _segmentationFuture != null) {
+      await _segmentationFuture!
+          .timeout(const Duration(seconds: 8), onTimeout: () {});
+    }
     final rarity = _assignedRarity ?? 'common';
     final stats = CatStatGenerator.generate(_detectedBreed, rarity);
     final figurine = CatFigurine(

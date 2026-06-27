@@ -35,10 +35,6 @@ final routerProvider = Provider<GoRouter>((ref) {
             builder: (context, state) => const HomeScreen(),
           ),
           GoRoute(
-            path: '/camera',
-            builder: (context, state) => const CameraScreen(),
-          ),
-          GoRoute(
             path: '/collection',
             builder: (context, state) => const CollectionScreen(),
           ),
@@ -61,6 +57,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             builder: (context, state) => const BattlePreviewScreen(),
           ),
         ],
+      ),
+      GoRoute(
+        path: '/camera',
+        builder: (context, state) => const CameraScreen(),
       ),
       GoRoute(
         path: '/catch',
